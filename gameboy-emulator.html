@@ -4,8 +4,6 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>Watt Player — Game Boy Emulator</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap" rel="stylesheet">
 <style>
   :root{
     --page-bg:#f2efe6;
@@ -52,7 +50,10 @@
     display:flex; flex-direction:column; align-items:center;
     padding:28px 16px 40px;
     gap:22px;
+    overscroll-behavior:none;
+    touch-action:manipulation;
   }
+  body.drag-over .screen-bezel{ outline:3px dashed var(--maroon); outline-offset:-3px; }
 
   .masthead{
     display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; justify-content:center;
@@ -116,6 +117,9 @@
     image-rendering:crisp-edges;
     background:#9bbc0f;
   }
+  canvas.lcd-grid{ filter: contrast(.98); }
+  .device.integer-scale canvas{ width:320px; max-width:100%; image-rendering:pixelated; }
+  .device.integer-scale .screen-frame{ display:flex; justify-content:center; }
   .screen-caption{
     display:flex; justify-content:space-between; align-items:center;
     padding:8px 4px 0;
@@ -219,6 +223,23 @@
     display:flex; flex-direction:column; gap:10px;
   }
   .panel-row{ display:flex; gap:8px; flex-wrap:wrap; }
+  .panel.collapsed .panel-content{ display:none; }
+  .panel-summary{ display:flex; align-items:center; justify-content:space-between; }
+  .panel-summary button{ border:0; background:transparent; color:var(--page-text); cursor:pointer; }
+  .panel-content{ display:flex; flex-direction:column; gap:10px; }
+  .option-row{ display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .option-row label{ font-size:.72rem; color:var(--page-muted); }
+  select,input[type=range]{ accent-color:var(--maroon); }
+  select{ border:1px solid var(--card-line); border-radius:7px; padding:6px; background:var(--card); color:var(--page-text); }
+  .slot-row{ display:flex; gap:6px; }
+  .slot-row .btn{ min-width:46px; padding:7px 6px; }
+  .debug-overlay{
+    position:absolute; left:20px; right:20px; top:58px; z-index:5;
+    background:#08110dcc; color:#d7ff8a; border:1px solid #d7ff8a55;
+    border-radius:4px; padding:5px 7px; font:9px monospace; line-height:1.35;
+    pointer-events:none; white-space:pre-line;
+  }
+  .debug-overlay.hidden{ display:none; }
   .btn{
     flex:1;
     padding:9px 10px; border-radius:9px; border:none;
@@ -251,7 +272,7 @@
     <span>a Game Boy emulator, right in your browser</span>
   </div>
 
-  <div class="device">
+  <div class="device" id="deviceShell">
     <div class="device-top">
       <div class="brand">Watt Player</div>
       <div class="led-row"><span id="ledLabel">off</span><div class="led" id="powerLed"></div></div>
@@ -260,6 +281,7 @@
     <div class="screen-bezel">
       <div class="screen-frame">
         <canvas id="screen" width="160" height="144"></canvas>
+        <div class="debug-overlay hidden" id="debugOverlay"></div>
       </div>
       <div class="screen-caption">
         <span>DOT MATRIX</span>
@@ -296,17 +318,51 @@
     </div>
   </div>
 
-  <div class="panel">
-    <div class="panel-row">
-      <label class="btn" for="romInput">Load ROM</label>
-      <input type="file" id="romInput" accept=".gb,.gbc">
-      <button class="btn secondary" id="pauseBtn" disabled>Pause</button>
-      <button class="btn secondary" id="resetBtn" disabled>Reset</button>
-      <button class="btn secondary" id="muteBtn" disabled>Mute</button>
+  <div class="panel" id="controlPanel">
+    <div class="panel-summary">
+      <strong>Controls</strong>
+      <button id="panelToggle" aria-expanded="true" aria-label="Collapse controls">−</button>
     </div>
-    <div class="status" id="statusText">Load a <b>.gb</b> ROM file to start playing. Everything runs locally in your browser — nothing is uploaded.</div>
-    <div class="keys-help">
-      Keyboard: <kbd>&larr;&uarr;&darr;&rarr;</kbd> d-pad &nbsp; <kbd>Z</kbd> A &nbsp; <kbd>X</kbd> B &nbsp; <kbd>Enter</kbd> Start &nbsp; <kbd>Shift</kbd> Select
+    <div class="panel-content">
+      <div class="panel-row">
+        <label class="btn" for="romInput">Load ROM</label>
+        <input type="file" id="romInput" accept=".gb,.gbc">
+        <button class="btn secondary" id="pauseBtn" disabled>Pause</button>
+        <button class="btn secondary" id="resetBtn" disabled>Reset</button>
+        <button class="btn secondary" id="muteBtn" disabled>Mute</button>
+        <button class="btn secondary" id="ffBtn" disabled>FF 2×</button>
+      </div>
+      <div class="option-row">
+        <label for="paletteSelect">Palette</label>
+        <select id="paletteSelect">
+          <option value="classic">Classic Green</option>
+          <option value="pocket">Pocket Grayscale</option>
+          <option value="bw">Crisp Black &amp; White</option>
+          <option value="sepia">Sepia / Amber</option>
+        </select>
+        <label><input type="checkbox" id="integerToggle"> Integer scale</label>
+        <label><input type="checkbox" id="gridToggle"> LCD grid</label>
+        <label><input type="checkbox" id="debugToggle"> Diagnostics</label>
+      </div>
+      <div class="option-row">
+        <label for="volumeRange">Volume</label>
+        <input type="range" id="volumeRange" min="0" max="100" value="50">
+        <button class="btn secondary" id="exportSavBtn" disabled>Export .sav</button>
+        <label class="btn secondary" for="importSavInput">Import .sav</label>
+        <input type="file" id="importSavInput" accept=".sav">
+      </div>
+      <div class="option-row">
+        <span class="status">Quick states</span>
+        <div class="slot-row" id="saveSlots"></div>
+      </div>
+      <div class="option-row">
+        <button class="btn secondary" id="remapBtn">Remap keys</button>
+        <span class="status" id="gamepadStatus">Gamepad: none</span>
+      </div>
+      <div class="status" id="statusText">Drop a <b>.gb</b> ROM onto the window or use Load ROM. Everything runs locally.</div>
+      <div class="keys-help">
+        Keyboard: <kbd>&larr;&uarr;&darr;&rarr;</kbd> d-pad &nbsp; <kbd>Z</kbd> A &nbsp; <kbd>X</kbd> B &nbsp; <kbd>Enter</kbd> Start &nbsp; <kbd>Shift</kbd> Select
+      </div>
     </div>
   </div>
 
@@ -329,9 +385,14 @@ let io=new Uint8Array(0x80);
 let IE=0x00;
 
 let mbcType=0, romBank=1, ramBank=0, ramEnabled=false, bankMode=0, totalRomBanks=2;
-let divCounter=0, timerCounter=0;
+let divCounter=0, timerCounter=0, timerOverflowPending=false, timerOverflowCycles=0;
+let rtcRegisters=[0,0,0,0,0], rtcLatched=[0,0,0,0,0], rtcLatch=0;
+let rtcLastTimestamp=Date.now();
+let haltBug=false, statLineWasLow=false;
 let ppuDots=0, windowLineCounter=-1;
 let romLoaded=false, running=false;
+// CGB extension point: keep DMG mode at false; future banks/palettes can live beside these globals.
+let cgbMode=false, wramBank=1, vramBank=0;
 
 let keys={up:false,down:false,left:false,right:false,a:false,b:false,start:false,select:false};
 
@@ -340,7 +401,14 @@ let ch1TriggerPending=false, ch2TriggerPending=false, ch3TriggerPending=false, c
 
 // ---- Framebuffer ----
 const frameData = new Uint8ClampedArray(160*144*4);
-const SHADES=[[224,248,208],[136,192,112],[52,104,86],[8,24,32]];
+const PALETTES={
+  classic:[[224,248,208],[136,192,112],[52,104,86],[8,24,32]],
+  pocket:[[248,248,248],[174,174,174],[96,96,96],[20,20,20]],
+  bw:[[255,255,255],[170,170,170],[85,85,85],[0,0,0]],
+  sepia:[[239,222,159],[188,158,96],[122,92,45],[48,34,18]]
+};
+let activePalette='classic';
+let SHADES=PALETTES[activePalette];
 let onFrame=null; // callback(frameData) set by UI
 
 function setPixel(x,y,shade){
@@ -412,7 +480,13 @@ function read8(addr){
   if(addr<0x8000){ let off=romBank*0x4000+(addr-0x4000); return off<rom.length? rom[off]:0xFF; }
   if(addr<0xA000) return vram[addr-0x8000];
   if(addr<0xC000){
-    if(ramEnabled && cartRam.length) return cartRam[(ramBank*0x2000+(addr-0xA000))%cartRam.length];
+    if(mbcType===3 && ramBank>=8 && ramBank<=0xC){
+      return rtcLatched[ramBank-8]&0xFF;
+    }
+    if(ramEnabled && cartRam.length){
+      let bank=(mbcType===1 && bankMode===1)?(ramBank&0x03):((mbcType===5)?(ramBank&0x0F):ramBank);
+      return cartRam[(bank*0x2000+(addr-0xA000))%cartRam.length];
+    }
     return 0xFF;
   }
   if(addr<0xE000) return wram[addr-0xC000];
@@ -430,7 +504,18 @@ function write8(addr,val){
   addr&=0xFFFF; val&=0xFF;
   if(addr<0x8000){ mbcWrite(addr,val); return; }
   if(addr<0xA000){ vram[addr-0x8000]=val; return; }
-  if(addr<0xC000){ if(ramEnabled && cartRam.length) cartRam[(ramBank*0x2000+(addr-0xA000))%cartRam.length]=val; return; }
+  if(addr<0xC000){
+    if(mbcType===3 && ramBank>=8 && ramBank<=0xC){
+      if(ramEnabled) rtcRegisters[ramBank-8]=val;
+      return;
+    }
+    if(ramEnabled && cartRam.length){
+      let bank=(mbcType===1 && bankMode===1)?(ramBank&0x03):((mbcType===5)?(ramBank&0x0F):ramBank);
+      cartRam[(bank*0x2000+(addr-0xA000))%cartRam.length]=val;
+      scheduleSaveRam();
+    }
+    return;
+  }
   if(addr<0xE000){ wram[addr-0xC000]=val; return; }
   if(addr<0xFE00){ wram[addr-0xE000]=val; return; }
   if(addr<0xFEA0){ oam[addr-0xFE00]=val; return; }
@@ -479,20 +564,67 @@ function classifyMbc(code){
 function mbcWrite(addr,val){
   if(mbcType===0) return;
   if(mbcType===1||mbcType===2){
-    if(addr<0x2000) ramEnabled=(val&0x0F)===0x0A;
-    else if(addr<0x4000){ let n=val&0x1F; if(n===0)n=1; romBank=(romBank&0x60)|n; }
-    else if(addr<0x6000){ if(bankMode===0) romBank=(romBank&0x1F)|((val&0x03)<<5); else ramBank=val&0x03; }
-    else bankMode=val&0x01;
+    if(addr<0x2000){ ramEnabled=(val&0x0F)===0x0A; scheduleSaveRam(); }
+    else if(addr<0x4000){
+      let n=(val&0x1F)||1;
+      romBank=(bankMode===1)?n:(romBank&0x60)|n;
+      romBank%=totalRomBanks||2;
+      if((romBank&0x1F)===0) romBank=(romBank&0x60)|1;
+    }
+    else if(addr<0x6000){
+      ramBank=val&0x03;
+      if(bankMode===0){
+        romBank=(romBank&0x1F)|((val&0x03)<<5);
+        romBank%=totalRomBanks||2;
+        if((romBank&0x1F)===0) romBank=(romBank&0x60)|1;
+      } else romBank &= 0x1F;
+    }
+    else{
+      bankMode=val&1;
+      if(bankMode===0) ramBank=0;
+      else romBank &= 0x1F;
+    }
   } else if(mbcType===3){
-    if(addr<0x2000) ramEnabled=(val&0x0F)===0x0A;
+    if(addr<0x2000){ ramEnabled=(val&0x0F)===0x0A; scheduleSaveRam(); }
     else if(addr<0x4000){ let n=val&0x7F; if(n===0)n=1; romBank=n; }
     else if(addr<0x6000) ramBank=val&0x0F;
+    else if(addr<0x8000){
+      if(rtcLatch===0 && val===1){
+        rtcLatched=rtcRegisters.slice();
+      }
+      rtcLatch=val;
+    }
   } else if(mbcType===5){
     if(addr<0x2000) ramEnabled=(val&0x0F)===0x0A;
     else if(addr<0x3000) romBank=(romBank&0x100)|val;
-    else if(addr<0x4000) romBank=(romBank&0xFF)|((val&1)<<8);
-    else if(addr<0x6000) ramBank=val&0x0F;
+    else if(addr<0x4000) romBank=((val&1)<<8)|(romBank&0xFF);
+    else if(addr<0x6000) ramBank=(mbcType===5)?(val&0x0F):(val&0x07);
   }
+}
+
+function advanceRtc(){
+  if(mbcType!==3) return;
+  const now=Date.now();
+  let elapsed=Math.floor((now-rtcLastTimestamp)/1000);
+  if(elapsed<1) return;
+  rtcLastTimestamp=now;
+  while(elapsed-->0){
+    rtcRegisters[0]=(rtcRegisters[0]+1)&0x3F;
+    if(rtcRegisters[0]<60) continue;
+    rtcRegisters[0]=0;
+    rtcRegisters[1]=(rtcRegisters[1]+1)&0x3F;
+    if(rtcRegisters[1]<60) continue;
+    rtcRegisters[1]=0;
+    rtcRegisters[2]=(rtcRegisters[2]+1)&0x1F;
+    if(rtcRegisters[2]<24) continue;
+    rtcRegisters[2]=0;
+    const day=((rtcRegisters[4]&1)<<8)|rtcRegisters[3];
+    let next=(day+1)&0x1FF;
+    rtcRegisters[3]=next&0xFF;
+    rtcRegisters[4]=(rtcRegisters[4]&0xFE)|((next>>8)&1);
+    if(next>=512) rtcRegisters[4]|=0x80;
+  }
+  scheduleSaveRam();
 }
 
 // ---- Timer ----
@@ -500,6 +632,14 @@ function requestInterrupt(bit){ io[0x0F] |= (1<<bit); }
 function updateTimer(cycles){
   divCounter+=cycles;
   while(divCounter>=256){ divCounter-=256; io[4]=(io[4]+1)&0xFF; }
+  if(timerOverflowPending){
+    timerOverflowCycles+=cycles;
+    if(timerOverflowCycles>=4){
+      timerOverflowPending=false;
+      timerOverflowCycles=0;
+      io[5]=io[6];
+    }
+  }
   const tac=io[7];
   if(tac&0x04){
     timerCounter+=cycles;
@@ -508,7 +648,10 @@ function updateTimer(cycles){
     while(timerCounter>=freq){
       timerCounter-=freq;
       let tima=io[5]+1;
-      if(tima>0xFF){ io[5]=io[6]; requestInterrupt(2); } else { io[5]=tima; }
+      if(tima>0xFF){
+        io[5]=0;
+        if(!timerOverflowPending){ timerOverflowPending=true; timerOverflowCycles=0; requestInterrupt(2); }
+      } else { io[5]=tima; }
     }
   }
 }
@@ -730,7 +873,10 @@ function execute(opcode){
 function handleInterrupts(){
   const pending = io[0x0F] & IE & 0x1F;
   if(!IME){
-    if(halted && pending) halted=false;
+    if(halted && pending){
+      halted=false;
+      haltBug=true;
+    }
     return 0;
   }
   if(!pending) return 0;
@@ -751,6 +897,7 @@ function step(){
   const intCycles=handleInterrupts();
   if(intCycles){ updateTimer(intCycles); return intCycles; }
   if(halted){ updateTimer(4); return 4; }
+  if(haltBug){ haltBug=false; PC=(PC-1)&0xFFFF; }
   const opcode=read8(PC); PC=(PC+1)&0xFFFF;
   const cycles=execute(opcode);
   updateTimer(cycles);
@@ -838,8 +985,16 @@ function renderScanline(ly){
 
 function checkLYC(){
   const ly=io[0x44], lyc=io[0x45];
-  if(ly===lyc){ io[0x41]|=0x04; if(io[0x41]&0x40) requestInterrupt(1); }
-  else { io[0x41]&=~0x04; }
+  const match=ly===lyc;
+  io[0x41]=(io[0x41]&~0x04)|(match?0x04:0);
+  if(match && !statLineWasLow && (io[0x41]&0x40)) requestInterrupt(1);
+  statLineWasLow=!match;
+}
+
+function setPpuMode(mode, interruptEnableMask){
+  const oldMode=io[0x41]&3;
+  io[0x41]=(io[0x41]&~0x03)|mode;
+  if(oldMode!==mode && (io[0x41]&interruptEnableMask)) requestInterrupt(1);
 }
 
 function ppuStep(cycles){
@@ -852,30 +1007,27 @@ function ppuStep(cycles){
   let mode = io[0x41]&0x3;
   let ly = io[0x44];
   if(mode===2){
-    if(ppuDots>=80){ ppuDots-=80; io[0x41]=(io[0x41]&0xFC)|3; }
+    if(ppuDots>=80){ ppuDots-=80; setPpuMode(3,0x40); }
   } else if(mode===3){
     if(ppuDots>=172){
-      ppuDots-=172; renderScanline(ly); io[0x41]=(io[0x41]&0xFC)|0;
-      if(io[0x41]&0x08) requestInterrupt(1);
+      ppuDots-=172; renderScanline(ly); setPpuMode(0,0x08);
     }
   } else if(mode===0){
     if(ppuDots>=204){
       ppuDots-=204; ly++; io[0x44]=ly;
       checkLYC();
       if(ly===144){
-        io[0x41]=(io[0x41]&0xFC)|1; requestInterrupt(0);
-        if(io[0x41]&0x10) requestInterrupt(1);
+        setPpuMode(1,0x10); requestInterrupt(0);
         if(onFrame) onFrame(frameData);
         windowLineCounter=-1;
       } else {
-        io[0x41]=(io[0x41]&0xFC)|2;
-        if(io[0x41]&0x20) requestInterrupt(1);
+        setPpuMode(2,0x20);
       }
     }
   } else if(mode===1){
     if(ppuDots>=456){
       ppuDots-=456; ly++;
-      if(ly>153){ ly=0; io[0x44]=ly; io[0x41]=(io[0x41]&0xFC)|2; if(io[0x41]&0x20) requestInterrupt(1); windowLineCounter=-1; }
+      if(ly>153){ ly=0; io[0x44]=ly; setPpuMode(2,0x20); windowLineCounter=-1; }
       else { io[0x44]=ly; }
       checkLYC();
     }
@@ -897,6 +1049,8 @@ function resetCpu(){
   vram=new Uint8Array(0x2000); wram=new Uint8Array(0x2000); oam=new Uint8Array(0xA0); hram=new Uint8Array(0x7F);
   IE=0x00;
   divCounter=0; timerCounter=0;
+  timerOverflowPending=false; timerOverflowCycles=0;
+  haltBug=false; statLineWasLow=false;
 }
 function resetPpu(){ ppuDots=0; windowLineCounter=-1; }
 
@@ -908,6 +1062,17 @@ function getRomTitle(){
     if(c>=32 && c<127) s+=String.fromCharCode(c);
   }
   return s.trim();
+}
+
+let currentSaveKey='';
+function romChecksum(buffer){
+  let crc=0x811C9DC5;
+  const bytes=new Uint8Array(buffer);
+  for(let i=0;i<bytes.length;i++){
+    crc ^= bytes[i];
+    crc=(crc*16777619)>>>0;
+  }
+  return crc.toString(16).padStart(8,'0');
 }
 
 function loadRom(buffer){
@@ -922,6 +1087,15 @@ function loadRom(buffer){
   if(mbcType===2) ramBytes=512;
   cartRam=new Uint8Array(ramBytes);
   romBank=1; ramBank=0; ramEnabled=false; bankMode=0;
+  rtcRegisters=[0,0,0,0,0]; rtcLatched=[0,0,0,0,0]; rtcLatch=0; rtcLastTimestamp=Date.now();
+  currentSaveKey='watt-player:sav:'+(getRomTitle()||'UNTITLED')+':'+romChecksum(buffer);
+  try{
+    const saved=localStorage.getItem(currentSaveKey);
+    if(saved){
+      const bytes=Uint8Array.from(atob(saved),c=>c.charCodeAt(0));
+      cartRam.set(bytes.slice(0,cartRam.length));
+    }
+  }catch(e){}
   resetCpu();
   resetPpu();
   romLoaded=true;
@@ -946,7 +1120,7 @@ if(typeof module!=='undefined') module.exports={loadRom, runFrame, keys, step, p
 // Reads the live sound registers (io[0x10..0x3F]) each sample and
 // synthesizes the four Game Boy channels: two squares, wave, noise.
 
-let audioCtx = null, scriptNode = null, audioEnabled = false;
+let audioCtx = null, scriptNode = null, audioEnabled = false, masterVolume=0.5, audioRunning=true;
 
 const DUTY_TABLE = [0.125, 0.25, 0.5, 0.75];
 const NOISE_DIVISOR = [8,16,32,48,64,80,96,112];
@@ -1097,6 +1271,10 @@ function audioProcess(e){
   const powerOn = io[0x26] & 0x80;
 
   for(let i=0;i<n;i++){
+    if(!audioRunning || paused){
+      outL[i]=0; outR[i]=0;
+      continue;
+    }
     if(ch1TriggerPending){ triggerCh1(); ch1TriggerPending=false; }
     if(ch2TriggerPending){ triggerCh2(); ch2TriggerPending=false; }
     if(ch3TriggerPending){ triggerCh3(); ch3TriggerPending=false; }
@@ -1131,8 +1309,8 @@ function audioProcess(e){
 
     const vol = io[0x24];
     const lVol = ((vol>>4)&7)+1, rVol = (vol&7)+1;
-    outL[i] = (left/4) * (lVol/8) * 0.5;
-    outR[i] = (right/4) * (rVol/8) * 0.5;
+    outL[i] = (left/4) * (lVol/8) * 0.5 * masterVolume;
+    outR[i] = (right/4) * (rVol/8) * 0.5 * masterVolume;
   }
 }
 
@@ -1158,6 +1336,13 @@ const imageData = ctx.createImageData(160,144);
 onFrame = function(data){
   imageData.data.set(data);
   ctx.putImageData(imageData,0,0);
+  if(document.getElementById('gridToggle').checked){
+    ctx.save();
+    ctx.fillStyle='rgba(30,50,30,.10)';
+    for(let y=0;y<144;y+=2) ctx.fillRect(0,y,160,1);
+    for(let x=0;x<160;x+=2) ctx.fillRect(x,0,1,144);
+    ctx.restore();
+  }
 };
 
 const statusText = document.getElementById('statusText');
@@ -1170,6 +1355,25 @@ const romInput = document.getElementById('romInput');
 
 let lastBuffer = null;
 let paused = false;
+let fastMultiplier=1;
+let fpsFrames=0, fpsStart=performance.now(), displayedFps=0;
+let saveTimer=null;
+let currentRomName='no cartridge';
+
+function bytesToBase64(bytes){
+  let s='';
+  for(let i=0;i<bytes.length;i++) s+=String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+function scheduleSaveRam(){
+  if(!romLoaded || !currentSaveKey || !cartRam.length) return;
+  clearTimeout(saveTimer);
+  saveTimer=setTimeout(flushSaveRam,500);
+}
+function flushSaveRam(){
+  if(!romLoaded || !currentSaveKey || !cartRam.length) return;
+  try{ localStorage.setItem(currentSaveKey,bytesToBase64(cartRam)); }catch(e){}
+}
 
 function setLed(on){
   powerLed.classList.toggle('on', on);
@@ -1182,34 +1386,38 @@ function drawBlankScreen(){
 }
 drawBlankScreen();
 
-romInput.addEventListener('change', (e)=>{
-  const file = e.target.files[0];
+async function loadRomFile(file){
   if(!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    lastBuffer = reader.result;
-    try{
-      const title = loadRom(lastBuffer);
-      romTitleEl.textContent = title || file.name;
-      statusText.innerHTML = 'Playing <b>' + (title || file.name) + '</b>';
-      paused = false;
-      pauseBtn.disabled = false;
-      resetBtn.disabled = false;
-      muteBtn.disabled = false;
-      pauseBtn.textContent = 'Pause';
-      setLed(true);
-      initAudio();
-      resumeAudio();
-    }catch(err){
-      statusText.textContent = 'Could not load that ROM file: ' + err.message;
-    }
-  };
-  reader.readAsArrayBuffer(file);
-});
+  const name=file.name.toLower?.()||'';
+  if(!name.endsWith('.gb') && !name.endsWith('.gbc')){
+    statusText.innerHTML='Unsupported file type. Please drop or choose a <b>.gb</b> ROM.';
+    return;
+  }
+  try{
+    const buffer=await file.arrayBuffer();
+    lastBuffer=buffer;
+    const title=loadRom(buffer);
+    currentRomName=title||file.name;
+    romTitleEl.textContent=currentRomName;
+    statusText.innerHTML='Playing <b>'+currentRomName+'</b>';
+    paused=false;
+    audioRunning=true;
+    ['pauseBtn','resetBtn','muteBtn','ffBtn','exportSavBtn'].forEach(id=>document.getElementById(id).disabled=false);
+    pauseBtn.textContent='Pause';
+    setLed(true);
+    initAudio();
+    resumeAudio();
+  }catch(err){
+    statusText.textContent='Could not load that ROM file: '+err.message;
+  }
+}
+
+romInput.addEventListener('change',(e)=>loadRomFile(e.target.files[0]));
 
 pauseBtn.addEventListener('click', ()=>{
   if(!romLoaded) return;
   paused = !paused;
+  audioRunning=!paused;
   pauseBtn.textContent = paused ? 'Resume' : 'Pause';
   setLed(!paused);
   if(!paused) resumeAudio();
@@ -1217,11 +1425,13 @@ pauseBtn.addEventListener('click', ()=>{
 
 resetBtn.addEventListener('click', ()=>{
   if(!lastBuffer) return;
+  flushSaveRam();
   const title = loadRom(lastBuffer);
   romTitleEl.textContent = title;
   paused = false;
   pauseBtn.textContent = 'Pause';
   setLed(true);
+  audioRunning=true;
   resumeAudio();
 });
 
@@ -1229,21 +1439,30 @@ const muteBtn = document.getElementById('muteBtn');
 let muted = false;
 muteBtn.addEventListener('click', ()=>{
   muted = !muted;
+  masterVolume = muted ? 0 : (document.getElementById('volumeRange').value/100);
   muteBtn.textContent = muted ? 'Unmute' : 'Mute';
-  if(scriptNode){
-    if(muted) scriptNode.disconnect();
-    else scriptNode.connect(audioCtx.destination);
-  }
+  if(muted) muteBtn.setAttribute('aria-pressed','true'); else muteBtn.removeAttribute('aria-pressed');
 });
 
 // ---- keyboard input ----
-const keyMap = {
+let keyMap = {
   'ArrowUp':'up', 'ArrowDown':'down', 'ArrowLeft':'left', 'ArrowRight':'right',
   'KeyZ':'a', 'KeyX':'b', 'Enter':'start', 'ShiftLeft':'select', 'ShiftRight':'select'
 };
+try{
+  const savedMap=JSON.parse(localStorage.getItem('watt-player:keymap')||'null');
+  if(savedMap) keyMap=savedMap;
+}catch(e){}
+window.addEventListener('blur',()=>Object.keys(keys).forEach(k=>keys[k]=false));
 window.addEventListener('keydown', (e)=>{
   const k = keyMap[e.code];
   if(k){ keys[k]=true; e.preventDefault(); }
+  if(e.code==='F5'&&!e.repeat) saveState(1);
+  if(e.code==='F6'&&!e.repeat) saveState(2);
+  if(e.code==='F7'&&!e.repeat) saveState(3);
+  if(e.code==='F8'&&!e.repeat) loadState(1);
+  if(e.code==='F9'&&!e.repeat) loadState(2);
+  if(e.code==='F10'&&!e.repeat) loadState(3);
 });
 window.addEventListener('keyup', (e)=>{
   const k = keyMap[e.code];
@@ -1253,7 +1472,7 @@ window.addEventListener('keyup', (e)=>{
 // ---- on-screen touch/pointer buttons ----
 document.querySelectorAll('[data-key]').forEach(btn=>{
   const k = btn.getAttribute('data-key');
-  const press = (ev)=>{ ev.preventDefault(); keys[k]=true; btn.classList.add('pressed'); };
+  const press = (ev)=>{ ev.preventDefault(); try{btn.setPointerCapture(ev.pointerId);}catch(e){} keys[k]=true; btn.classList.add('pressed'); };
   const release = (ev)=>{ ev.preventDefault(); keys[k]=false; btn.classList.remove('pressed'); };
   btn.addEventListener('pointerdown', press);
   btn.addEventListener('pointerup', release);
@@ -1262,10 +1481,221 @@ document.querySelectorAll('[data-key]').forEach(btn=>{
   btn.addEventListener('contextmenu', (ev)=>ev.preventDefault());
 });
 
+// ---- battery-backed cartridge RAM ----
+const exportSavBtn=document.getElementById('exportSavBtn');
+const importSavInput=document.getElementById('importSavInput');
+exportSavBtn.addEventListener('click',()=>{
+  if(!romLoaded||!cartRam.length) return;
+  const blob=new Blob([cartRam],{type:'application/octet-stream'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;
+  a.download=(currentRomName||'game').replace(/[^a-z0-9_-]+/gi,'_')+'.sav';
+  a.click();
+  URL.revokeObjectURL(url);
+});
+importSavInput.addEventListener('change',async(e)=>{
+  const file=e.target.files[0];
+  if(!file||!romLoaded) return;
+  const bytes=new Uint8Array(await file.arrayBuffer());
+  cartRam.set(bytes.slice(0,cartRam.length));
+  flushSaveRam();
+  statusText.innerHTML='Imported battery save for <b>'+currentRomName+'</b>';
+  e.target.value='';
+});
+window.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='hidden') flushSaveRam(); });
+window.addEventListener('beforeunload',flushSaveRam);
+
+// ---- save states (serialized emulator-owned state) ----
+function stateKey(slot){ return currentSaveKey+':state:'+slot; }
+function captureState(){
+  return {
+    cpu:{A,F,B,C,D,E,H,L,SP,PC,IME,imeDelayCounter,halted,haltBug},
+    mem:{cartRam:Array.from(cartRam),vram:Array.from(vram),wram:Array.from(wram),oam:Array.from(oam),hram:Array.from(hram),io:Array.from(io),IE},
+    mbc:{mbcType,romBank,ramBank,ramEnabled,bankMode,totalRomBanks,rtcRegisters,rtcLatched,rtcLatch},
+    timing:{divCounter,timerCounter,timerOverflowPending,timerOverflowCycles,ppuDots,windowLineCounter,statLineWasLow,rtcLastTimestamp},
+    apu:{
+      ch1:{...ch1},ch2:{...ch2},ch3:{...ch3},ch4:{...ch4},
+      seqAccum,frameTick,
+      triggers:{ch1TriggerPending,ch2TriggerPending,ch3TriggerPending,ch4TriggerPending}
+    }
+  };
+}
+function restoreState(state){
+  A=state.cpu.A;F=state.cpu.F;B=state.cpu.B;C=state.cpu.C;D=state.cpu.D;E=state.cpu.E;
+  H=state.cpu.H;L=state.cpu.L;SP=state.cpu.SP;PC=state.cpu.PC;
+  IME=state.cpu.IME;imeDelayCounter=state.cpu.imeDelayCounter;halted=state.cpu.halted;haltBug=state.cpu.haltBug;
+  cartRam=new Uint8Array(state.mem.cartRam);
+  vram=new Uint8Array(state.mem.vram); wram=new Uint8Array(state.mem.wram);
+  oam=new Uint8Array(state.mem.oam); hram=new Uint8Array(state.mem.hram);
+  io=new Uint8Array(state.mem.io); IE=state.mem.IE;
+  mbcType=state.mbc.mbcType;romBank=state.mbc.romBank;ramBank=state.mbc.ramBank;
+  ramEnabled=state.mbc.ramEnabled;bankMode=state.mbc.bankMode;totalRomBanks=state.mbc.totalRomBanks;
+  rtcRegisters=state.mbc.rtcRegisters;rtcLatched=state.mbc.rtcLatched;rtcLatch=state.mbc.rtcLatch;
+  divCounter=state.timing.divCounter;timerCounter=state.timing.timerCounter;
+  timerOverflowPending=state.timing.timerOverflowPending;timerOverflowCycles=state.timing.timerOverflowCycles;
+  ppuDots=state.timing.ppuDots;windowLineCounter=state.timing.windowLineCounter;statLineWasLow=state.timing.statLineWasLow;
+  rtcLastTimestamp=state.timing.rtcLastTimestamp||Date.now();
+  Object.assign(ch1,state.apu.ch1); Object.assign(ch2,state.apu.ch2);
+  Object.assign(ch3,state.apu.ch3); Object.assign(ch4,state.apu.ch4);
+  seqAccum=state.apu.seqAccum; frameTick=state.apu.frameTick;
+  ch1TriggerPending=state.apu.triggers.ch1TriggerPending;
+  ch2TriggerPending=state.apu.triggers.ch2TriggerPending;
+  ch3TriggerPending=state.apu.triggers.ch3TriggerPending;
+  ch4TriggerPending=state.apu.triggers.ch4TriggerPending;
+  romLoaded=true;
+  paused=false;
+  audioRunning=true;
+  setLed(true);
+  pauseBtn.textContent='Pause';
+  drawBlankScreen();
+}
+function saveState(slot){
+  if(!romLoaded||!currentSaveKey) return;
+  try{
+    localStorage.setItem(stateKey(slot),JSON.stringify(captureState()));
+    statusText.innerHTML='Saved quick state <b>'+slot+'</b> for '+currentRomName;
+  }catch(e){ statusText.textContent='Could not save state: '+e.message; }
+}
+function loadState(slot){
+  if(!romLoaded||!currentSaveKey) return;
+  try{
+    const raw=localStorage.getItem(stateKey(slot));
+    if(!raw){ statusText.innerHTML='Quick state <b>'+slot+'</b> is empty'; return; }
+    restoreState(JSON.parse(raw));
+    statusText.innerHTML='Loaded quick state <b>'+slot+'</b>';
+  }catch(e){ statusText.textContent='Could not load state: '+e.message; }
+}
+const saveSlots=document.getElementById('saveSlots');
+for(let slot=1;slot<=3;slot++){
+  const save=document.createElement('button');
+  save.className='btn secondary'; save.textContent='Save '+slot;
+  save.addEventListener('click',()=>saveState(slot));
+  const load=document.createElement('button');
+  load.className='btn'; load.textContent='Load '+slot;
+  load.addEventListener('click',()=>loadState(slot));
+  saveSlots.append(save,load);
+}
+
+// ---- display and controls ----
+const paletteSelect=document.getElementById('paletteSelect');
+paletteSelect.value=localStorage.getItem('watt-player:palette')||'classic';
+function applyPalette(name){
+  activePalette=PALETTES[name]?name:'classic';
+  SHADES=PALETTES[activePalette];
+  localStorage.setItem('watt-player:palette',activePalette);
+}
+applyPalette(paletteSelect.value);
+paletteSelect.addEventListener('change',()=>applyPalette(paletteSelect.value));
+
+document.getElementById('integerToggle').addEventListener('change',(e)=>{
+  document.getElementById('deviceShell').classList.toggle('integer-scale',e.target.checked);
+  localStorage.setItem('watt-player:integer',e.target.checked?'1':'0');
+});
+if(localStorage.getItem('watt-player:integer')==='1') document.getElementById('integerToggle').click();
+
+document.getElementById('gridToggle').addEventListener('change',(e)=>{
+  canvas.classList.toggle('lcd-grid',e.target.checked);
+  localStorage.setItem('watt-player:grid',e.target.checked?'1':'0');
+});
+if(localStorage.getItem('watt-player:grid')==='1') document.getElementById('gridToggle').click();
+
+const debugOverlay=document.getElementById('debugOverlay');
+document.getElementById('debugToggle').addEventListener('change',(e)=>debugOverlay.classList.toggle('hidden',!e.target.checked));
+
+const volumeRange=document.getElementById('volumeRange');
+volumeRange.value=localStorage.getItem('watt-player:volume')||50;
+masterVolume=Number(volumeRange.value)/100;
+volumeRange.addEventListener('input',()=>{
+  masterVolume=muted?0:Number(volumeRange.value)/100;
+  localStorage.setItem('watt-player:volume',volumeRange.value);
+});
+
+const ffBtn=document.getElementById('ffBtn');
+ffBtn.addEventListener('click',()=>{
+  fastMultiplier=fastMultiplier===1?2:fastMultiplier===2?4:1;
+  ffBtn.textContent=fastMultiplier===1?'FF 1×':'FF '+fastMultiplier+'×';
+});
+
+document.getElementById('panelToggle').addEventListener('click',(e)=>{
+  const panel=document.getElementById('controlPanel');
+  const collapsed=panel.classList.toggle('collapsed');
+  e.target.textContent=collapsed?'＋':'−';
+  e.target.setAttribute('aria-expanded',collapsed?'false':'true');
+});
+
+document.getElementById('remapBtn').addEventListener('click',()=>{
+  const action=prompt('Remap one action: up, down, left, right, a, b, start, select');
+  if(!action||!['up','down','left','right','a','b','start','select'].includes(action)) return;
+  const code=prompt('Press/copy an event code (example ArrowUp, KeyZ, Enter, ShiftLeft) for '+action);
+  if(!code) return;
+  for(const k of Object.keys(keyMap)){ if(keyMap[k]===action) delete keyMap[k]; }
+  keyMap[code]=action;
+  localStorage.setItem('watt-player:keymap',JSON.stringify(keyMap));
+  statusText.innerHTML='Remapped <b>'+action+'</b> to '+code;
+});
+
+// ---- drag-and-drop ROM loading ----
+for(const evName of ['dragenter','dragover']){
+  window.addEventListener(evName,(e)=>{
+    e.preventDefault();
+    document.body.classList.add('drag-over');
+  });
+}
+for(const evName of ['dragleave','drop']){
+  window.addEventListener(evName,(e)=>{
+    e.preventDefault();
+    document.body.classList.remove('drag-over');
+  });
+}
+window.addEventListener('drop',(e)=>{
+  const file=e.dataTransfer?.files?.[0];
+  if(file) loadRomFile(file);
+});
+
+// ---- Gamepad API ----
+const gamepadStatus=document.getElementById('gamepadStatus');
+const gpMap={up:12,down:13,left:14,right:15,a:0,b:1,select:8,start:9};
+function pollGamepad(){
+  const pads=navigator.getGamepads?Array.from(navigator.getGamepads()).filter(Boolean):[];
+  if(!pads.length){
+    gamepadStatus.textContent='Gamepad: none';
+    return;
+  }
+  gamepadStatus.textContent='Gamepad: '+(pads[0].id||'connected').slice(0,36);
+  for(const [action,index] of Object.entries(gpMap)){
+    keys[action]=!!pads[0].buttons[index]?.pressed;
+  }
+}
+
+// ---- on-screen touch/pointer buttons: pointer capture allows simultaneous inputs ----
+document.querySelectorAll('[data-key]').forEach(btn=>{
+  btn.addEventListener('pointerdown',(e)=>{
+    e.preventButton;
+  });
+});
+
 // ---- main loop ----
 function loop(){
   if(romLoaded && !paused){
-    runFrame();
+    for(let i=0;i<fastMultiplier;i++) runFrame();
+    advanceRtc();
+  }
+  pollGamepad();
+  fpsFrames++;
+  const now=performance.now();
+  if(now-fpsStart>=500){
+    displayedFps=Math.round(fpsFrames*1000/(now-fpsStart));
+    fpsFrames=0; fpsStart=now;
+  }
+  if(!debugOverlay.classList.contains('hidden')){
+    const mbcNames={0:'MBC0',1:'MBC1',2:'MBC2',3:'MBC3',5:'MBC5'};
+    debugOverlay.textContent=
+      'FPS '+displayedFps+'  SPEED '+(paused?0:fastMultiplier*100)+'%\n'+
+      'MBC '+(mbcNames[mbcType]||'unknown')+'  ROM '+Math.round(rom.length/1024)+'KB\n'+
+      'PC '+PC.toString(16).padStart(4,'0').toUpperCase()+
+      '  SP '+SP.toString(16).padStart(4,'0').toUpperCase()+
+      '  LY '+(io[0x44]||0)+'  MODE '+((io[0x41]||0)&3);
   }
   requestAnimationFrame(loop);
 }
